@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Knowledge Graph — CI/CD Failure Resolution</title>
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <style>
+    /* ---- Reset & base ---- */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0f1117;
+      --surface:   #1a1d27;
+      --border:    #2e3145;
+      --text-pri:  #e8eaf0;
+      --text-sec:  #9ba3b8;
+      --text-mut:  #5c6278;
+
+      /* Node type palette — validated against dark surface #1a1d27 */
+      --c-error:       #e05252;   /* ERROR       — red     */
+      --c-resolution:  #52b788;   /* RESOLUTION  — green   */
+      --c-component:   #5b9bd5;   /* COMPONENT   — blue    */
+      --c-developer:   #b07fe0;   /* DEVELOPER   — purple  */
+      --c-build-job:   #e08e3a;   /* BUILD_JOB   — orange  */
+      --c-ticket:      #d4c84a;   /* TICKET      — yellow  */
+      --c-default:     #7a8099;   /* fallback              */
+
+      --edge-color:    rgba(148,160,190,0.35);
+      --edge-hover:    rgba(255,255,255,0.70);
+
+      --tooltip-bg:    rgba(15, 17, 23, 0.92);
+      --tooltip-border:#3d4259;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text-pri);
+      font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+      overflow: hidden;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ---- Header ---- */
+    header {
+      padding: 10px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+    header h1 {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-pri);
+    }
+    header .subtitle {
+      font-size: 12px;
+      color: var(--text-sec);
+    }
+    .stats-bar {
+      margin-left: auto;
+      display: flex;
+      gap: 18px;
+      font-size: 12px;
+      color: var(--text-sec);
+    }
+    .stats-bar span strong { color: var(--text-pri); }
+
+    /* ---- Legend ---- */
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      padding: 8px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-sec);
+    }
+    .legend-dot {
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* ---- Canvas wrapper ---- */
+    #graph-container {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+    }
+    svg#graph {
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+    }
+    svg#graph:active { cursor: grabbing; }
+
+    /* ---- Edges ---- */
+    .link {
+      stroke: var(--edge-color);
+      stroke-width: 1.2px;
+      fill: none;
+      transition: stroke 0.15s, stroke-width 0.15s;
+    }
+    .link:hover { stroke: var(--edge-hover); stroke-width: 2px; }
+
+    .link-label {
+      fill: var(--text-mut);
+      font-size: 9px;
+      font-family: "JetBrains Mono", "Consolas", monospace;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    /* ---- Nodes ---- */
+    .node circle {
+      stroke: var(--bg);
+      stroke-width: 2px;
+      transition: opacity 0.15s, stroke 0.15s;
+      cursor: pointer;
+    }
+    .node circle:hover { stroke: #fff; stroke-width: 2.5px; }
+    .node.dimmed circle { opacity: 0.15; }
+    .node.dimmed text { opacity: 0.10; }
+
+    .node-label {
+      fill: var(--text-sec);
+      font-size: 9px;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    /* ---- Tooltip ---- */
+    #tooltip {
+      position: fixed;
+      background: var(--tooltip-bg);
+      border: 1px solid var(--tooltip-border);
+      border-radius: 6px;
+      padding: 10px 14px;
+      max-width: 320px;
+      pointer-events: none;
+      z-index: 100;
+      opacity: 0;
+      transition: opacity 0.12s;
+      backdrop-filter: blur(6px);
+    }
+    #tooltip.visible { opacity: 1; }
+    #tooltip .tt-title {
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--text-pri);
+      margin-bottom: 6px;
+      word-break: break-all;
+    }
+    #tooltip .tt-type {
+      display: inline-block;
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 3px;
+      margin-bottom: 8px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+    }
+    #tooltip .tt-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 3px;
+      font-size: 11px;
+      color: var(--text-sec);
+    }
+    #tooltip .tt-row .tt-key { color: var(--text-mut); min-width: 100px; }
+    #tooltip .tt-row .tt-val { color: var(--text-pri); word-break: break-word; }
+    #tooltip .tt-steps {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+    #tooltip .tt-steps-title {
+      font-size: 10px;
+      color: var(--text-mut);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    #tooltip .tt-step {
+      font-size: 10px;
+      color: var(--text-sec);
+      margin-bottom: 2px;
+      padding-left: 10px;
+      position: relative;
+    }
+    #tooltip .tt-step::before {
+      content: "›";
+      position: absolute;
+      left: 0;
+      color: var(--text-mut);
+    }
+
+    /* ---- Controls ---- */
+    .controls {
+      position: absolute;
+      bottom: 16px;
+      right: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 10;
+    }
+    .ctrl-btn {
+      width: 32px; height: 32px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text-sec);
+      font-size: 16px;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+      user-select: none;
+    }
+    .ctrl-btn:hover { background: var(--border); color: var(--text-pri); }
+
+    /* ---- Filter bar ---- */
+    .filter-bar {
+      position: absolute;
+      top: 12px;
+      left: 18px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      z-index: 10;
+    }
+    .filter-btn {
+      padding: 3px 10px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.12s, border-color 0.12s;
+      opacity: 0.55;
+    }
+    .filter-btn.active { opacity: 1; border-color: rgba(255,255,255,0.25); }
+    .filter-btn:hover { opacity: 0.9; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>CI/CD Knowledge Graph</h1>
+      <div class="subtitle">Failure Resolution System — Force-directed graph</div>
+    </div>
+    <div class="stats-bar">
+      <span id="stat-nodes"><strong>0</strong> nodes</span>
+      <span id="stat-edges"><strong>0</strong> edges</span>
+      <span id="stat-types"><strong>0</strong> node types</span>
+    </div>
+  </header>
+
+  <div class="legend" id="legend"></div>
+
+  <div id="graph-container">
+    <svg id="graph"></svg>
+
+    <div class="filter-bar" id="filter-bar"></div>
+
+    <div class="controls">
+      <div class="ctrl-btn" id="btn-zoom-in" title="Zoom in">+</div>
+      <div class="ctrl-btn" id="btn-zoom-out" title="Zoom out">−</div>
+      <div class="ctrl-btn" id="btn-reset" title="Reset zoom" style="font-size:12px;">⟳</div>
+    </div>
+  </div>
+
+  <div id="tooltip"></div>
+
+  <script>
+  // =====================================================================
+  // Graph data injected by Jinja2
+  // =====================================================================
+  const GRAPH_DATA = {{ graph_json }};
+
+  // =====================================================================
+  // Configuration
+  // =====================================================================
+  const NODE_COLORS = {
+    ERROR:       "#e05252",
+    RESOLUTION:  "#52b788",
+    COMPONENT:   "#5b9bd5",
+    DEVELOPER:   "#b07fe0",
+    BUILD_JOB:   "#e08e3a",
+    TICKET:      "#d4c84a",
+    DEFAULT:     "#7a8099",
+  };
+
+  const NODE_RADII = {
+    ERROR:       9,
+    RESOLUTION:  11,
+    COMPONENT:   8,
+    DEVELOPER:   8,
+    BUILD_JOB:   8,
+    TICKET:      7,
+    DEFAULT:     7,
+  };
+
+  function nodeColor(type) { return NODE_COLORS[type] || NODE_COLORS.DEFAULT; }
+  function nodeRadius(type) { return NODE_RADII[type] || NODE_RADII.DEFAULT; }
+
+  // =====================================================================
+  // Data processing
+  // =====================================================================
+  const nodes = GRAPH_DATA.nodes.map(n => ({...n}));
+  const links = GRAPH_DATA.links.map(l => ({...l}));
+
+  // Ensure links reference node objects (D3 force simulation requires this)
+  const nodeById = new Map(nodes.map(n => [n.id, n]));
+  const validLinks = links.filter(l => nodeById.has(l.source) && nodeById.has(l.target));
+
+  // =====================================================================
+  // Stats
+  // =====================================================================
+  const typeSet = new Set(nodes.map(n => n.node_type || "UNKNOWN"));
+  document.getElementById("stat-nodes").innerHTML = `<strong>${nodes.length}</strong> nodes`;
+  document.getElementById("stat-edges").innerHTML = `<strong>${validLinks.length}</strong> edges`;
+  document.getElementById("stat-types").innerHTML = `<strong>${typeSet.size}</strong> node types`;
+
+  // =====================================================================
+  // Legend
+  // =====================================================================
+  const legend = document.getElementById("legend");
+  [...typeSet].sort().forEach(t => {
+    const item = document.createElement("div");
+    item.className = "legend-item";
+    item.innerHTML = `<div class="legend-dot" style="background:${nodeColor(t)}"></div><span>${t}</span>`;
+    legend.appendChild(item);
+  });
+
+  // =====================================================================
+  // Filter buttons
+  // =====================================================================
+  let activeFilters = new Set([...typeSet]);
+  const filterBar = document.getElementById("filter-bar");
+  [...typeSet].sort().forEach(t => {
+    const btn = document.createElement("div");
+    btn.className = "filter-btn active";
+    btn.style.background = nodeColor(t) + "33";
+    btn.style.color = nodeColor(t);
+    btn.textContent = t;
+    btn.dataset.type = t;
+    btn.addEventListener("click", () => toggleFilter(t, btn));
+    filterBar.appendChild(btn);
+  });
+
+  function toggleFilter(type, btn) {
+    if (activeFilters.has(type)) {
+      activeFilters.delete(type);
+      btn.classList.remove("active");
+    } else {
+      activeFilters.add(type);
+      btn.classList.add("active");
+    }
+    applyFilter();
+  }
+
+  function applyFilter() {
+    nodeElements.classed("dimmed", d => !activeFilters.has(d.node_type || "UNKNOWN"));
+    linkElements.style("opacity", d => {
+      const sn = nodeById.get(typeof d.source === "object" ? d.source.id : d.source);
+      const tn = nodeById.get(typeof d.target === "object" ? d.target.id : d.target);
+      const srcOk = sn && activeFilters.has(sn.node_type || "UNKNOWN");
+      const tgtOk = tn && activeFilters.has(tn.node_type || "UNKNOWN");
+      return (srcOk && tgtOk) ? 1 : 0.05;
+    });
+  }
+
+  // =====================================================================
+  // SVG setup
+  // =====================================================================
+  const svg = d3.select("#graph");
+  const container = document.getElementById("graph-container");
+
+  function getSize() {
+    return { width: container.clientWidth, height: container.clientHeight };
+  }
+
+  let { width, height } = getSize();
+
+  // Root <g> for zoom/pan
+  const root = svg.append("g").attr("class", "root");
+
+  // Arrow marker (directional edges)
+  svg.append("defs").append("marker")
+    .attr("id", "arrow")
+    .attr("viewBox", "0 -4 8 8")
+    .attr("refX", 18)
+    .attr("refY", 0)
+    .attr("markerWidth", 6)
+    .attr("markerHeight", 6)
+    .attr("orient", "auto")
+    .append("path")
+      .attr("d", "M0,-4L8,0L0,4")
+      .attr("fill", "rgba(148,160,190,0.5)");
+
+  // =====================================================================
+  // Force simulation
+  // =====================================================================
+  const simulation = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(validLinks)
+      .id(d => d.id)
+      .distance(d => {
+        // Longer links between less-related types
+        const s = d.source.node_type || "";
+        const t = d.target.node_type || "";
+        if (s === "ERROR" && t === "RESOLUTION") return 80;
+        if (s === "ERROR" && t === "BUILD_JOB")  return 60;
+        return 90;
+      })
+      .strength(0.4))
+    .force("charge", d3.forceManyBody().strength(-180).distanceMax(300))
+    .force("center", d3.forceCenter(width / 2, height / 2))
+    .force("collision", d3.forceCollide().radius(d => nodeRadius(d.node_type) + 6))
+    .alphaDecay(0.025)
+    .velocityDecay(0.35);
+
+  // =====================================================================
+  // Draw links
+  // =====================================================================
+  const linkGroup = root.append("g").attr("class", "links");
+
+  const linkElements = linkGroup.selectAll(".link")
+    .data(validLinks)
+    .enter()
+    .append("line")
+      .attr("class", "link")
+      .attr("marker-end", "url(#arrow)");
+
+  // Edge labels (relationship type)
+  const linkLabelElements = root.append("g").attr("class", "link-labels")
+    .selectAll(".link-label")
+    .data(validLinks)
+    .enter()
+    .append("text")
+      .attr("class", "link-label")
+      .text(d => d.rel_type || "");
+
+  // =====================================================================
+  // Draw nodes
+  // =====================================================================
+  const nodeGroup = root.append("g").attr("class", "nodes");
+
+  const nodeElements = nodeGroup.selectAll(".node")
+    .data(nodes)
+    .enter()
+    .append("g")
+      .attr("class", "node")
+      .call(
+        d3.drag()
+          .on("start", dragStart)
+          .on("drag",  dragged)
+          .on("end",   dragEnd)
+      )
+      .on("mouseover", onNodeHover)
+      .on("mousemove", onNodeMove)
+      .on("mouseout",  onNodeOut)
+      .on("click",     onNodeClick);
+
+  nodeElements.append("circle")
+    .attr("r", d => nodeRadius(d.node_type))
+    .attr("fill", d => nodeColor(d.node_type));
+
+  nodeElements.append("text")
+    .attr("class", "node-label")
+    .attr("dy", d => nodeRadius(d.node_type) + 11)
+    .attr("text-anchor", "middle")
+    .text(d => {
+      const id = d.id || "";
+      // Shorten long IDs for readability
+      if (id.length > 18) return id.slice(0, 16) + "…";
+      return id;
+    });
+
+  // =====================================================================
+  // Tick handler
+  // =====================================================================
+  simulation.on("tick", () => {
+    linkElements
+      .attr("x1", d => d.source.x)
+      .attr("y1", d => d.source.y)
+      .attr("x2", d => d.target.x)
+      .attr("y2", d => d.target.y);
+
+    linkLabelElements
+      .attr("x", d => (d.source.x + d.target.x) / 2)
+      .attr("y", d => (d.source.y + d.target.y) / 2);
+
+    nodeElements.attr("transform", d => `translate(${d.x},${d.y})`);
+  });
+
+  // =====================================================================
+  // Zoom & pan
+  // =====================================================================
+  const zoom = d3.zoom()
+    .scaleExtent([0.05, 4])
+    .on("zoom", e => root.attr("transform", e.transform));
+
+  svg.call(zoom);
+
+  function zoomBy(factor) {
+    svg.transition().duration(250)
+       .call(zoom.scaleBy, factor);
+  }
+
+  function resetZoom() {
+    svg.transition().duration(400)
+       .call(zoom.transform, d3.zoomIdentity.translate(width / 2, height / 2).scale(0.7));
+  }
+
+  document.getElementById("btn-zoom-in").addEventListener("click",  () => zoomBy(1.4));
+  document.getElementById("btn-zoom-out").addEventListener("click", () => zoomBy(1 / 1.4));
+  document.getElementById("btn-reset").addEventListener("click",    resetZoom);
+
+  // Initial center
+  svg.call(zoom.transform, d3.zoomIdentity.translate(width / 2, height / 2).scale(0.65));
+
+  // Resize handling
+  window.addEventListener("resize", () => {
+    ({ width, height } = getSize());
+    simulation.force("center", d3.forceCenter(width / 2, height / 2));
+    simulation.alpha(0.15).restart();
+  });
+
+  // =====================================================================
+  // Drag handlers
+  // =====================================================================
+  function dragStart(event, d) {
+    if (!event.active) simulation.alphaTarget(0.3).restart();
+    d.fx = d.x; d.fy = d.y;
+  }
+  function dragged(event, d) { d.fx = event.x; d.fy = event.y; }
+  function dragEnd(event, d) {
+    if (!event.active) simulation.alphaTarget(0);
+    d.fx = null; d.fy = null;
+  }
+
+  // =====================================================================
+  // Tooltip
+  // =====================================================================
+  const tooltip = document.getElementById("tooltip");
+
+  function formatValue(v) {
+    if (Array.isArray(v)) return v.join(", ") || "—";
+    if (v === null || v === undefined) return "—";
+    return String(v);
+  }
+
+  function buildTooltipHTML(d) {
+    const color = nodeColor(d.node_type);
+    let html = `<div class="tt-title">${escHtml(d.id)}</div>`;
+    html += `<div class="tt-type" style="background:${color}22;color:${color}">${d.node_type || "UNKNOWN"}</div>`;
+
+    const skip = new Set(["id", "node_type", "steps"]);
+    const props = Object.entries(d).filter(([k]) => !skip.has(k));
+    props.forEach(([k, v]) => {
+      const val = formatValue(v);
+      if (val && val !== "—") {
+        const displayVal = val.length > 120 ? val.slice(0, 118) + "…" : val;
+        html += `<div class="tt-row"><span class="tt-key">${escHtml(k)}</span><span class="tt-val">${escHtml(displayVal)}</span></div>`;
+      }
+    });
+
+    if (d.steps && Array.isArray(d.steps) && d.steps.length > 0) {
+      html += `<div class="tt-steps"><div class="tt-steps-title">Resolution Steps</div>`;
+      d.steps.slice(0, 4).forEach(s => {
+        html += `<div class="tt-step">${escHtml(String(s))}</div>`;
+      });
+      if (d.steps.length > 4) {
+        html += `<div class="tt-step" style="color:var(--text-mut)">+${d.steps.length - 4} more…</div>`;
+      }
+      html += `</div>`;
+    }
+    return html;
+  }
+
+  function escHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function positionTooltip(event) {
+    const W = window.innerWidth, H = window.innerHeight;
+    const TW = 330, TH = 240;
+    let x = event.clientX + 14;
+    let y = event.clientY - 10;
+    if (x + TW > W) x = event.clientX - TW - 14;
+    if (y + TH > H) y = H - TH - 10;
+    tooltip.style.left = x + "px";
+    tooltip.style.top  = y + "px";
+  }
+
+  function onNodeHover(event, d) {
+    tooltip.innerHTML = buildTooltipHTML(d);
+    tooltip.classList.add("visible");
+    positionTooltip(event);
+  }
+  function onNodeMove(event) { positionTooltip(event); }
+  function onNodeOut() { tooltip.classList.remove("visible"); }
+
+  // =====================================================================
+  // Node click — highlight neighbors
+  // =====================================================================
+  let selectedNode = null;
+
+  function onNodeClick(event, d) {
+    event.stopPropagation();
+    if (selectedNode === d.id) {
+      selectedNode = null;
+      nodeElements.classed("dimmed", false);
+      linkElements.style("opacity", 1);
+      return;
+    }
+    selectedNode = d.id;
+
+    const neighborIds = new Set([d.id]);
+    validLinks.forEach(l => {
+      const sid = typeof l.source === "object" ? l.source.id : l.source;
+      const tid = typeof l.target === "object" ? l.target.id : l.target;
+      if (sid === d.id) neighborIds.add(tid);
+      if (tid === d.id) neighborIds.add(sid);
+    });
+
+    nodeElements.classed("dimmed", nd => !neighborIds.has(nd.id));
+    linkElements.style("opacity", l => {
+      const sid = typeof l.source === "object" ? l.source.id : l.source;
+      const tid = typeof l.target === "object" ? l.target.id : l.target;
+      return (sid === d.id || tid === d.id) ? 1 : 0.05;
+    });
+  }
+
+  svg.on("click", () => {
+    selectedNode = null;
+    nodeElements.classed("dimmed", false);
+    linkElements.style("opacity", 1);
+  });
+
+  </script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+version: '3.9'
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: knowledge-graph-cicd
+    ports:
+      - "5000:5000"
+    environment:
+      # App config
+      FLASK_HOST: "0.0.0.0"
+      FLASK_PORT: "5000"
+      FLASK_DEBUG: "false"
+      DATA_DIR: "/app/data"
+      DB_PATH: "/app/data/cicd_knowledge_graph.db"
+      TOP_K_LINKS: "3"
+
+      # SAP AI Core (leave as PLACEHOLDER or set real values)
+      SAP_AI_CORE_BASE_URL: "${SAP_AI_CORE_BASE_URL:-}"
+      SAP_AI_CORE_TOKEN: "${SAP_AI_CORE_TOKEN:-}"
+      SAP_AI_CORE_DEPLOYMENT_ID: "${SAP_AI_CORE_DEPLOYMENT_ID:-}"
+      SAP_AI_CORE_RESOURCE_GROUP: "${SAP_AI_CORE_RESOURCE_GROUP:-default}"
+
+      # SAP HANA Cloud Vector Engine (leave as PLACEHOLDER or set real values)
+      HANA_HOST: "${HANA_HOST:-}"
+      HANA_PORT: "${HANA_PORT:-443}"
+      HANA_USER: "${HANA_USER:-}"
+      HANA_PASSWORD: "${HANA_PASSWORD:-}"
+      HANA_VECTOR_TABLE: "${HANA_VECTOR_TABLE:-KG_EMBEDDINGS}"
+    volumes:
+      - kg_data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s   # model loading takes time on first run
+    restart: unless-stopped
+
+volumes:
+  kg_data:
+    driver: local
